@@ -68,6 +68,9 @@
       "items": {
         "anyOf": [
           {
+            "type": "number"
+          },
+          {
             "type": "string"
           },
           {

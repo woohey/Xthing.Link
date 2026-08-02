@@ -1,154 +1,78 @@
-# Xthing.Link v2 — Claude 开发规范
+# AGENTS.md
 
-## Architecture | 架构约束 (v2)
+本文件是 Xthing.Link 仓库内 AI 开发代理的工作约定。目标是保持静态站架构、PocketBase 内容真相、公开仓库安全和阿里云部署事实一致。
 
-### 静态优先，禁止 SSR
-- **产物必须是纯静态 HTML/CSS/JS**，不引入 `@astrojs/node` 或任何 SSR adapter
-- `output` 保持默认 `'static'`，不设 `output: 'hybrid'` 或 `output: 'server'`
-- nginx 直接 serve `dist/`，无 Node SSR 常驻进程
-- 动态数据两个路径：编译时 `sync-from-pb.mjs` 拉 PB → .md → Astro content collection；运行时客户端 `fetch /api/`
+## 1. 架构边界
 
-### 代码与内容分离
-- **GitHub 管源码**：`.astro` / `.ts` / `.css` / `scripts/` / 配置文件
-- **PocketBase 管内容**：文章正文、项目描述、分发记录
-- `src/content/blog/*.md` 和 `src/content/projects/*.md` 已加入 `.gitignore`——sync 脚本的临时产物，**禁止手动编辑**
-- .md 文件如已存于 git 中则为 v1 残留，应迁移到 PB 后删除
+- Astro 保持纯静态输出；禁止引入 SSR adapter、hybrid output 或常驻 Node Web 进程。
+- Nginx 直接托管 `dist/`；运行时动态请求只允许明确的 `/api/` PocketBase 或独立项目反向代理。
+- React 只作为必要的交互 island，不把全站改造成 SPA。
+- 公共视觉系统继续复用 `BaseLayout`、`Nav`、现有 design tokens 和组件类名。
 
-### PocketBase 是内容唯一真相源
-- 所有博文和项目元数据以 PB 中的数据为准
-- 修改内容：通过 PB Admin UI (`/_/`) 或 Obsidian QuickAdd 宏
-- PB v0.27.0，生产地址 `127.0.0.1:8090`，本地通过 `POCKETBASE_URL`（脚本用）或 `PB_URL`（npm scripts 用）环境变量指向
-- **PB collections 的 schema 已锁定**：不要通过 PATCH 修改字段 max 或其他属性——PATCH 会覆盖 schema 导致字段丢失。必须改字段时，在 PB Admin UI 操作
+## 2. 内容真相源
 
-### 构建管道
-```
-内容变更 → Obsidian 推送到 PB → (webhook → webhook-receiver.mjs) → npm run build → dist/
-```
-- `npm run build` = `npm run sync && astro build`
-- `npm run dev`   = `npm run sync && astro dev`
-- `npm run sync`  = `node scripts/sync-from-pb.mjs`
-- sync 脚本错误时退出码非 0，阻断 build
-- webhook-receiver 侦听 `127.0.0.1:4322`，systemd 守护
+- PocketBase 是 posts、projects 和 platforms 的唯一内容真相源。
+- `src/content/blog/*.md` 与 `src/content/projects/*.md` 是构建前同步的 gitignored 临时文件，禁止手工编辑或提交。
+- 修改项目介绍、状态、在线体验 URL 或仓库 URL 时，通过 PB Admin 更新，再运行同步/构建验证。
+- PocketBase collection schema 已锁定；不要通过不完整 PATCH 覆盖 fields。字段调整只在 Admin UI 经过备份后执行。
 
-### 服务器进程
-| 进程 | 类型 | 端口 | 说明 |
-|------|------|------|------|
-| PocketBase | systemd | 127.0.0.1:8090 | 内容数据库 |
-| nginx | 手动守护 | 80 | Web + 反代 |
-| webhook-receiver | systemd | 127.0.0.1:4322 | 构建触发 |
+## 3. 安全红线
 
-## Content Management | 内容管理规则
+- 本仓库是公开仓库。密码、token、API key、Basic Auth、webhook secret、Cookie、私钥和真实 `.env` 不得进入代码、文档、示例、日志或测试 fixture。
+- `pocketbase/`、`pb_data/`、SQLite DB/WAL/SHM 都是服务器运行状态，禁止 Git 跟踪。
+- 服务器 secret 只通过 root-only EnvironmentFile、systemd credentials 或同等 secret manager 注入；`.env.example` 只保留空入口。
+- webhook receiver 必须只监听 loopback、强制至少 32-byte secret、限制 body、使用恒定时间比较，并且日志不回显 header/body。
+- 提交前运行 `npm run security:source`；命中时只报告路径、行号和规则，不复制疑似值。
+- 如果凭据曾进入公开 Git 历史，删除当前文件不等于修复；必须轮换凭据，并单独评估仓库历史清理。未经 Owner 明确授权不重写 Git 历史。
 
-### 博文（posts collection）
-- 新增/修改：Obsidian 写完 → 快捷键推送 PB → webhook 自动 build
-- 状态字段：`draft` = 不显示（sync 过滤），`published` = 显示
-- **禁止直接在 `src/content/blog/` 下创建 .md 文件**
-- 首页 Hero 副标题读取 slug 为 `welcome` 的文章 `summary/description`；多行文本会按换行显示。预览 `dist/` 时必须 `npm run build`，只 `npm run sync` 不会更新 `astro preview`
+## 4. 构建与验证
 
-### 项目/Works（projects collection）
-- 新增/修改：在 PB Admin UI `projects` collection 操作
-- slug 使用小写，避免大小写变化造成 Astro content id/cache 重复
-- deployType 展示逻辑：
-  - `static-deployed`：nginx alias 静态文件 → 卡片显示「在线体验」
-  - `embedded`：嵌入式演示页（如 `/demos/pet-necklace/`）
-  - `github-only`：卡片显 GitHub 链接
-  - `planned`：标记「规划中」
-- 历史档案项目：`deployType = planned` + `archive` 标签 → 显示「历史归档」；没有 repo/demo 链接时详情页右侧显示「项目档案」
-- 项目正文可用 `<p data-summary-only="true">...</p>` 提供卡片摘要，sync 会写入 frontmatter 并从详情正文剥离
-- 项目静态媒体放在 `public/media/<slug>/`，PB 正文中以 `/media/<slug>/filename.ext` 引用，不写本机绝对路径
-- `.work-screenshot-card img` 会启用项目详情页 Lightbox 大图预览
-- 独立部署的新项目产物放在 `/home/wuzz/<slug>/dist/`，nginx 单独配
-
-### 跨平台分发（platforms collection）
-- SyncFlow 尚未开发完成，platforms 表目前手动记录分发链接
-- 以后 SyncFlow 完成后：读 PB posts → 分发 → 回写 platforms 表
-- **不在此阶段尝试自动化分发**
-
-## Project Structure | 关键文件
-
-```
-Xthing.Link/
-├── astro.config.mjs              # output: 'static'
-├── package.json                  # dev/build 前置 sync
-├── .gitignore                    # 含 src/content/blog/*.md, src/content/projects/*.md
-├── scripts/
-│   ├── sync-from-pb.mjs          # PB → .md （build/dev 前自动运行）
-│   ├── webhook-receiver.mjs      # 127.0.0.1:4322，systemd 守护
-│   ├── migrate-to-pb.mjs         # v1 → v2 一次性迁移（已执行，可删除）
-│   └── publish-from-obsidian.mjs # Obsidian → PB 发布（待部署到 Obsidian 端）
-├── src/
-│   ├── content.config.ts         # content collection schema
-│   ├── content/
-│   │   ├── blog/                 # ⚠️ gitignored 临时产物
-│   │   └── projects/             # ⚠️ gitignored 临时产物
-│   ├── pages/
-│   │   ├── blog/                 # 博客路由
-│   │   ├── works/                # Works 板块（合并 projects+demos）
-│   │   ├── projects/             # → redirect to /works
-│   │   └── demos/                # 保留嵌入式演示页
-│   └── styles/global.css         # 新拟态 + cinematic 背景与 Works 媒体样式
-├── pocketbase/                   # 仅服务器，不入 git
-├── docs/
-│   ├── plans/v2-architecture-upgrade.md
-│   └── ai-context/               # AI 代理上下文
-└── tasks/
-    ├── todo.md
-    └── lessons.md
+```bash
+npm ci
+npm test
+npm run security:source
+npm run build
 ```
 
-## UI Constraints | 界面约束
+- `npm run sync` 从 `POCKETBASE_URL` 拉取已发布内容并生成临时 collection 文件。
+- `npm run build` 先同步再执行 Astro build；同步失败必须阻断构建。
+- `npm run dev` 同样先同步。`astro preview` 读取上一次 `dist/`，内容变化后必须重新 build。
+- 用户可见流程需要浏览器验证桌面与移动端、链接、console 和横向溢出。
 
-- `src/styles/global.css` 新拟态系统**整体保留**，不迁移框架
-- 颜色 `#00BCD4` / 阴影 `-8px -8px 20px` / 圆角 / 字体 `Quicksand`+`Nunito` 不变
-- 新增页面复用现有 `.neu-card` `.feature-card` `.badge` `.btn-primary` 体系
-- Nav 统一为 Works（合并 Projects + Demos）
-- 全站通过 `BaseLayout` 挂载 `CinematicHero` 视频背景，`VIDEO_MAX_OPACITY = 0.9`
-- 独立 `/search/` 页面已退场，Nav 放大镜负责内联搜索
-- Works 的技术/状态/主题分类保持文字型，功能链接保留可点击 chip
-- 不支持：暗色模式、多语言、评论
+## 5. 部署边界
 
-## Deployment | 部署规则
+- 主站部署于阿里云服务器，Nginx 托管 Astro 静态文件并反代 PocketBase。
+- `/api/` 保留给 PocketBase，`/_/` 保留给受额外认证保护的 PB Admin。
+- 独立应用必须使用不冲突的显式前缀；HLMGraph 固定 `/HLMGraph/`，见 `docs/plans/2026-08-01-hlmgraph-subpath-integration.md`。
+- xthing.link 在承载登录、邀请或用户数据前必须启用有效 HTTPS，并将 HTTP 重定向到 HTTPS。
+- Nginx 变更必须先 `nginx -t`，再 reload；失败时保持旧配置，不中断主站。
+- 服务器路径、服务名和非敏感拓扑写入部署文档；账号、口令和 secret 不写入仓库。
 
-### 服务器
-- IP: `47.99.54.65`，域名 `xthing.link` 尚未解析
-- 项目路径: `/home/wuzz/Xthing.Link/`
-- nginx 1.20.1 + PB v0.27.0 + Node 22
-- nginx 路由：
-  - `/` → `/home/wuzz/Xthing.Link/dist/`（静态）
-  - `/api/` → `127.0.0.1:8090/api/`（PB API）
-  - `/_/` → `127.0.0.1:8090/_/`（PB Admin，basic auth 保护）
-  - `/Aquaworld/` → `/home/wuzz/Aquaworld/dist/`（SPA）
+## 6. PocketBase 工作流
 
-### PB Admin 访问
-- URL: `http://47.99.54.65/_/`
-- Basic Auth: `admin:<见服务器配置>`
-- PB 登录: `admin@xthing.link` / `<见服务器配置>`
+- posts：`draft` 不发布，`published` 才进入构建。
+- projects：slug 使用小写；媒体放在 `public/media/<slug>/`，正文引用站点根路径。
+- deployType：
+  - `static-deployed`：独立在线体验；
+  - `embedded`：站内交互 demo；
+  - `github-only`：只展示可公开访问的仓库；
+  - `planned`：规划或历史档案。
+- 私有 GitHub 仓库不应出现在公开项目页；只有公开可访问的 repoUrl 才展示。
 
-### 缓存策略
-- `/assets/*` → `Cache-Control: public, max-age=2592000, immutable`
-- `/index.html` → `no-cache, no-store, must-revalidate`
-- `/Aquaworld/index.html` → `no-cache`（SPA entry）
-- `/api/*` → 不缓存（nginx proxy）
+## 7. 现有服务器进程
 
-### 构建
-- 本地开发无需生产 PB，本地 `./pocketbase serve` 即可
-- 服务器 build: `cd /home/wuzz/Xthing.Link && npm run build`
-- webhook 触发: `POST 127.0.0.1:4322` + header `X-Webhook-Secret: <见服务器环境变量>`
-- 改 nginx 路由或 vite 构建配置才需 reload nginx，静态文件改完即生效
+| 进程 | 监听边界 | 职责 |
+|---|---|---|
+| Nginx | 公网 80/443 | 静态站、TLS、路由与反向代理 |
+| PocketBase | loopback | 内容数据库与 Admin/API |
+| webhook receiver | loopback | 经认证接收内容变更并触发静态构建 |
 
-## Development | 开发规则
+真实端口、凭据和 EnvironmentFile 由服务器配置管理，不在本文档登记。
 
-- 依赖最小化：sync/webhook 脚本用 Node 内置模块（`fs`, `http`, `child_process`），Node 22 原生 `fetch`
-- PB 交互走 REST API，不引 SDK
-- 文件命名：脚本 kebab-case，组件 PascalCase，页面路由 Astro 约定
-- 错误处理：sync 失败退出非 0；webhook build 失败写 journal；不吞错误
-- `npm test` = `node --test`
+## 8. 修改原则
 
-## Legacy Rules (v1 继承)
-
-1. **Plan Mode**: 非琐碎任务（3+ 步或架构影响）先计划再动手
-2. **Subagent Strategy**: 调研/探索/并行分析甩给子 agent
-3. **Self-Improvement**: 被纠正后记录到 `tasks/lessons.md`
-4. **Verification First**: 没验证通过不标记完成
-5. **Minimal Impact**: 改哪儿动哪儿，不顺手改无关代码
-6. **Demand Elegance (Balanced)**: 大改动追求优雅，小修不 over-engineer
+- 非琐碎任务先计划，写清目标、范围、验收、验证和明确不做什么。
+- 保留工作区中的用户修改；不使用破坏性 Git 命令覆盖它们。
+- 按最小用户价值切片修改，不顺手重构无关代码。
+- 修根因并覆盖空状态、失败路径、权限拒绝与回滚。
+- 产品、架构、内容模型或部署事实变化时同步 README、相关 plan 和本文件。

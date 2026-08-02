@@ -82,3 +82,9 @@ npm run build
   验证 Astro 内容 schema、页面路由和静态构建
 
 `astro check` 目前还未启用，因为项目尚未安装 `@astrojs/check`。
+
+## HLMGraph 接入
+
+RelGraph/HLMGraph 以同源反向代理方式挂载到 `/HLMGraph/`，项目介绍仍位于 `/works/relgraph/`。Nginx、HTTPS、PocketBase 项目记录和回滚步骤见 [HLMGraph 子路径接入方案](docs/plans/2026-08-01-hlmgraph-subpath-integration.md)。该集成不使用 iframe，也不占用现有 PocketBase `/api/`。
+
+PocketBase 数据、`.env` 和服务器 secret 属于运行状态，禁止进入公开源码仓库。提交前运行 `npm run security:source`。

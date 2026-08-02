@@ -125,7 +125,7 @@ test('pickHomepageSections prioritizes latest writing, caps series, and chooses 
     ['Obsidian Workflow', 'Sensor Visuals 01', 'Pet Necklace 02'],
   );
   assert.equal(homepage.series.length, 2);
-  assert.equal(homepage.featuredProject?.data.title, '宠物项圈控制台');
+  assert.equal(homepage.featuredProjects[0]?.data.title, '宠物项圈控制台');
 });
 
 test('related content helpers connect projects and posts by explicit metadata', () => {
@@ -198,8 +198,8 @@ test('site metadata matches the updated brand casing and footer copy', () => {
   const layout = readFileSync(new URL('../src/layouts/BaseLayout.astro', import.meta.url), 'utf8');
   const articlePage = readFileSync(new URL('../src/pages/blog/[id].astro', import.meta.url), 'utf8');
 
-  assert.equal(SITE.name, 'xThing.Link');
-  assert.match(layout, /<p class="site-footer__title">xThing\.Link <span class="site-footer__year">© 2026<\/span><\/p>/);
-  assert.match(layout, /A quieter home for writing, projects, and long-running experiments\./);
+  assert.equal(SITE.name, 'xthing.link');
+  assert.match(layout, /xthing<span class="site-footer__tld">\.link<\/span>/);
+  assert.match(layout, /Things worth linking\./);
   assert.match(articlePage, /article-toc-drawer/);
 });

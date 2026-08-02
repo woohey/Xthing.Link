@@ -1,121 +1,143 @@
 /**
- * webhook-receiver.mjs — 接收 PocketBase webhook，触发 npm run build
+ * Loopback-only PocketBase webhook receiver.
  *
- * Usage:
- *   WEBHOOK_PORT=4322 WEBHOOK_SECRET=shared_secret node scripts/webhook-receiver.mjs
- *
- * PB 后台 webhook 配置:
- *   - Collection: posts
- *   - Event: create / update / delete
- *   - URL: http://127.0.0.1:4322/
- *   - Method: POST
- *   - Header: X-Webhook-Secret = shared_secret
+ * Required environment:
+ *   WEBHOOK_SECRET=<at least 32 bytes>
+ * Optional:
+ *   WEBHOOK_PORT=4322
  */
 
-import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, '..');
-const PORT = parseInt(process.env.WEBHOOK_PORT || '4322', 10);
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number.parseInt(process.env.WEBHOOK_PORT || '4322', 10);
 const SECRET = process.env.WEBHOOK_SECRET || '';
+const MAX_BODY_BYTES = 256 * 1024;
+const ALLOWED_COLLECTIONS = new Set(['posts', 'projects']);
+const SAFE_EVENT_VALUE = /^[A-Za-z0-9:_-]{0,80}$/;
+
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
+  throw new Error('WEBHOOK_PORT must be a valid TCP port');
+}
+if (Buffer.byteLength(SECRET) < 32) {
+  throw new Error('WEBHOOK_SECRET must contain at least 32 bytes');
+}
 
 let building = false;
 let lastBuild = 0;
 
-function log(msg) {
-  console.log(`[webhook ${new Date().toISOString().slice(11, 19)}] ${msg}`);
+function log(message) {
+  console.log(`[webhook ${new Date().toISOString().slice(11, 19)}] ${message}`);
+}
+
+function matchesSecret(provided) {
+  const expectedBytes = Buffer.from(SECRET);
+  const providedBytes = Buffer.from(provided || '');
+  return (
+    expectedBytes.length === providedBytes.length &&
+    timingSafeEqual(expectedBytes, providedBytes)
+  );
 }
 
 function runBuild() {
   const now = Date.now();
-  // Debounce: ignore bursts within 3 seconds
-  if (now - lastBuild < 3000) {
-    log('debounced (build too recent)');
+  if (now - lastBuild < 3_000) {
+    log('debounced');
+    building = false;
     return;
   }
   lastBuild = now;
-
-  log('starting build...');
+  log('starting build');
   const child = spawn('npm', ['run', 'build'], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
-    shell: true,
+    shell: false,
   });
 
-  let stdout = '';
-  let stderr = '';
-
-  child.stdout.on('data', (d) => { stdout += d; });
-  child.stderr.on('data', (d) => { stderr += d; });
-
+  let stdoutLines = 0;
+  let stderrTail = '';
+  child.stdout.on('data', (data) => {
+    stdoutLines += String(data).split('\n').filter(Boolean).length;
+  });
+  child.stderr.on('data', (data) => {
+    stderrTail = `${stderrTail}${String(data)}`.slice(-300);
+  });
   child.on('close', (code) => {
     if (code === 0) {
-      log(`build success (${stdout.split('\n').filter(Boolean).length} lines)`);
+      log(`build success (${stdoutLines} output lines)`);
     } else {
-      log(`build FAILED (exit ${code}): ${stderr.slice(-300)}`);
+      log(`build failed (exit ${code}; ${stderrTail.length} stderr chars)`);
     }
     building = false;
   });
-
-  child.on('error', (err) => {
-    log(`build spawn error: ${err.message}`);
+  child.on('error', () => {
+    log('build process failed to start');
     building = false;
   });
 }
 
-const server = createServer((req, res) => {
-  if (req.method !== 'POST') {
-    res.writeHead(405).end('Method Not Allowed');
+const server = createServer((request, response) => {
+  response.setHeader('Content-Type', 'application/json');
+  response.setHeader('Cache-Control', 'no-store');
+  if (request.method !== 'POST') {
+    response.writeHead(405, { Allow: 'POST' }).end(JSON.stringify({ error: 'method_not_allowed' }));
+    return;
+  }
+  if (!matchesSecret(request.headers['x-webhook-secret'])) {
+    log('rejected request');
+    response.writeHead(403).end(JSON.stringify({ error: 'forbidden' }));
     return;
   }
 
-  // Optional secret check
-  if (SECRET) {
-    const provided = req.headers['x-webhook-secret'] || '';
-    if (provided !== SECRET) {
-      log('rejected: secret mismatch');
-      res.writeHead(403).end('Forbidden');
+  let body = '';
+  let bodyBytes = 0;
+  let rejected = false;
+  request.on('data', (chunk) => {
+    if (rejected) return;
+    bodyBytes += chunk.length;
+    if (bodyBytes > MAX_BODY_BYTES) {
+      rejected = true;
+      response.writeHead(413).end(JSON.stringify({ error: 'body_too_large' }));
       return;
     }
-  }
-
-  let body = '';
-  req.on('data', (chunk) => { body += chunk; });
-  req.on('end', () => {
+    body += chunk;
+  });
+  request.on('end', () => {
+    if (rejected) return;
     try {
       const payload = JSON.parse(body);
       const collection = payload.collection || payload.collectionName || '';
       const action = payload.action || payload.event || '';
-
-      log(`received: ${collection} / ${action}`);
-
-      // Only respond to posts collection changes
-      if (collection !== 'posts' && collection !== 'projects') {
-        log(`skipped (collection=${collection})`);
-        res.writeHead(200).end(JSON.stringify({ status: 'skipped', reason: 'not posts/projects collection' }));
+      if (
+        typeof collection !== 'string' ||
+        typeof action !== 'string' ||
+        !SAFE_EVENT_VALUE.test(collection) ||
+        !SAFE_EVENT_VALUE.test(action)
+      ) {
+        response.writeHead(400).end(JSON.stringify({ error: 'invalid_event' }));
         return;
       }
-
+      if (!ALLOWED_COLLECTIONS.has(collection)) {
+        response.writeHead(200).end(JSON.stringify({ status: 'skipped' }));
+        return;
+      }
       if (building) {
-        res.writeHead(200).end(JSON.stringify({ status: 'queued', message: 'build already in progress' }));
+        response.writeHead(200).end(JSON.stringify({ status: 'already_building' }));
         return;
       }
-
       building = true;
-      res.writeHead(200).end(JSON.stringify({ status: 'ok', message: 'build triggered' }));
-
-      // Defer build to next tick so response is sent first
+      response.writeHead(200).end(JSON.stringify({ status: 'accepted' }));
       setImmediate(runBuild);
-    } catch (err) {
-      log(`parse error: ${err.message}`);
-      res.writeHead(400).end(JSON.stringify({ status: 'error', message: err.message }));
+    } catch {
+      response.writeHead(400).end(JSON.stringify({ error: 'invalid_json' }));
     }
   });
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  log(`listening on 127.0.0.1:${PORT}${SECRET ? ' (auth enabled)' : ''}`);
+  log(`listening on loopback port ${PORT}`);
 });
