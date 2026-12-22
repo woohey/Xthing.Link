@@ -75,3 +75,9 @@
 - PB 项目正文支持 `data-summary-only="true"` 摘要段落，sync 时写入 frontmatter 并从正文剥离
 - 首页 Hero 副标题改为读取 `welcome` 文章摘要/description，多行站点宣言按换行渲染
 - Build 验证通过；旧测试仍有历史断言需要后续更新
+
+### 2026-12-22 — RelGraph 0.2.0-rc.1 作品页更新与证书修复
+- PocketBase `projects/relgraph` 更新：标题「RelGraph | 红楼梦阅读与知识服务」，状态 `shipped`，`deployType = static-deployed`，`demoUrl = https://relgraph.xthing.link/HLMGraph`，清空私有旧仓库链接，重写简介/正文/技术栈/主题标签
+- 新增 `public/media/relgraph/` 9 张生产环境真实页面截图（1440×1100 JPEG），作品页以截图网格 + Lightbox 展示
+- 服务器 `public/media/relgraph/` 同步部署，通过 webhook 触发重建（`build success`），线上 `/works/relgraph/` 与 `/works/` 已验证
+- 修复阿里云服务器 nginx 80 端口 ACME challenge 被 `return 301` 提前拦截的问题（`location /` 包裹），重新签发 `xthing.link` / `www.xthing.link` 证书至 2027-03-22，并启动 `certbot-renew.timer`
